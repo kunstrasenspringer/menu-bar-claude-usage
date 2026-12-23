@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds "build/Claude Usage.app". Pass --install to also copy it to ~/Applications.
+# Builds "build/Claude Usage.app". Pass --install to also install it in /Applications.
 set -euo pipefail
 cd "${0:A:h}"
 app="build/Claude Usage.app"
@@ -30,7 +30,15 @@ cat > "$app/Contents/Info.plist" <<'P'
 P
 codesign --force --sign - "$app"
 if [[ "${1:-}" == "--install" ]]; then
-  mkdir -p ~/Applications
-  ditto "$app" ~/Applications/"Claude Usage.app"
-  echo "Installed to ~/Applications/Claude Usage.app"
+  target="/Applications/Claude Usage.app"
+  if [[ -e "$target" ]]; then
+    id=$(plutil -extract CFBundleIdentifier raw "$target/Contents/Info.plist" 2>/dev/null || true)
+    if [[ "$id" != "local.claude-usage" ]]; then
+      echo "$target is a different app, so it was not replaced." >&2
+      exit 1
+    fi
+    rm -rf "$target"
+  fi
+  ditto "$app" "$target"
+  echo "Installed to $target"
 fi

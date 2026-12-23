@@ -23,7 +23,7 @@ From a copy of this repository, run:
 
 ```sh
 ./build.sh --install
-open ~/Applications/"Claude Usage.app"
+open "/Applications/Claude Usage.app"
 ```
 
 Then click the gauge in the menu bar and choose **Connect to Claude Code**. Your usage appears after Claude's next reply in Claude Code.
@@ -38,13 +38,13 @@ It also prints a short line such as `5h 24% · 7d 74%` below the prompt in Claud
 
 - Numbers only update when Claude Code replies. Usage from claude.ai or the desktop app shows up after your next Claude Code reply.
 - Claude Code supports one status line. If you already have one, the app won't replace it and can't connect.
-- The connection stores the app's location. Before moving the app, disconnect, then connect again from the new place.
+- The connection stores the app's location. If you move the app, open it and choose **Reconnect**.
 - After switching Claude accounts, choose **More > Clear saved data**.
 
 ## Uninstall
 
 1. Turn off **Launch at login** and choose **More > Disconnect from Claude Code**.
-2. Quit the app and delete it from `~/Applications`.
+2. Quit the app and delete it from `/Applications`.
 3. Delete `~/Library/Application Support/ClaudeUsage`.
 
 ## Development

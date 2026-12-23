@@ -94,6 +94,10 @@ struct Panel: View {
                 Button("Connect to Claude Code") { model.perform(Connection.connect) }
                     .buttonStyle(.borderedProminent)
             }
+            if model.connection == .moved {
+                Button("Reconnect") { model.perform(Connection.reconnect) }
+                    .buttonStyle(.borderedProminent)
+            }
             Divider()
             Toggle("Show weekly in menu bar", isOn: $showWeekly)
             Toggle("Launch at login", isOn: Binding(
@@ -120,6 +124,8 @@ struct Panel: View {
         switch model.connection {
         case .disconnected:
             Text("Connecting adds a status line to ~/.claude/settings.json, which sends your usage here.")
+        case .moved:
+            Text("Claude Code is connected to a copy of this app in another location. Reconnect to use this one.")
         case .otherStatusLine:
             Text("settings.json already has a different status line, so this app can't connect.")
         case .unreadable:

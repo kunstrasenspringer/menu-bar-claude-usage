@@ -80,7 +80,7 @@ enum StatusLine {
 /// Adds or removes our status line entry in ~/.claude/settings.json.
 /// Edits the text directly so the rest of the file keeps its order and formatting.
 enum Connection {
-    enum State { case connected, disconnected, otherStatusLine, unreadable }
+    enum State { case connected, disconnected, moved, otherStatusLine, unreadable }
     struct Failure: LocalizedError { let errorDescription: String? }
 
     static var settings: URL {
@@ -93,7 +93,9 @@ enum Connection {
         return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "' --statusline"
     }
 
-    static var entry: String {
+    static var entry: String { entry(for: command) }
+
+    private static func entry(for command: String) -> String {
         let object: [String: Any] = ["type": "command", "command": command]
         let data = try! JSONSerialization.data(withJSONObject: object,
                                                options: [.sortedKeys, .withoutEscapingSlashes])
@@ -104,12 +106,20 @@ enum Connection {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
     }
 
+    /// The command written by a copy of this app at another location, if that's what is configured.
+    private static func movedCommand(_ root: [String: Any]) -> String? {
+        guard let old = (root["statusLine"] as? [String: Any])?["command"] as? String, old != command,
+              old.hasPrefix("'/"), old.hasSuffix(".app/Contents/MacOS/ClaudeUsage' --statusline") else { return nil }
+        return old
+    }
+
     static func state() -> State {
         guard FileManager.default.fileExists(atPath: settings.path) else { return .disconnected }
         guard let text = try? String(contentsOf: settings, encoding: .utf8),
               let root = parse(text) else { return .unreadable }
         guard let line = root["statusLine"] else { return .disconnected }
-        return (line as? [String: Any])?["command"] as? String == command ? .connected : .otherStatusLine
+        if (line as? [String: Any])?["command"] as? String == command { return .connected }
+        return movedCommand(root) != nil ? .moved : .otherStatusLine
     }
 
     static func connect() throws {
@@ -121,6 +131,16 @@ enum Connection {
         var new = text
         new.insert(contentsOf: entry + (root.isEmpty ? "\n" : ","), at: text.index(after: brace))
         try save(new, expectedKeys: Set(root.keys).union(["statusLine"]), backup: exists)
+    }
+
+    /// Points an entry left by a copy at another location to this one.
+    static func reconnect() throws {
+        let text = try String(contentsOf: settings, encoding: .utf8)
+        guard let root = parse(text), let old = movedCommand(root),
+              let range = text.range(of: entry(for: old)) else {
+            throw Failure(errorDescription: "The entry was changed. Remove statusLine from settings.json by hand.")
+        }
+        try save(text.replacingCharacters(in: range, with: entry), expectedKeys: Set(root.keys), backup: true)
     }
 
     static func disconnect() throws {
