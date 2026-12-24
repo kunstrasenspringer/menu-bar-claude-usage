@@ -7,15 +7,39 @@ final class Model: ObservableObject {
     @Published var connection = Connection.State.disconnected
     @Published var launchAtLogin = false
     @Published var error: String?
+    @Published var fetchError: String?
     private var timer: Timer?
+    private var fetching = false
+    private var lastFetch = Date.distantPast
 
-    init() {
+    init(fetches: Bool = true) {
         refresh()
+        guard fetches else { return }
+        fetch()
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    private func tick() {
+        refresh()
+        // Ask again sooner after a failure or once a window has reset.
+        let expired = usage?.fiveHour?.isExpired == true || usage?.sevenDay?.isExpired == true
+        fetch(ifOlderThan: fetchError != nil || expired ? 120 : 300)
+    }
+
+    func fetch(ifOlderThan age: TimeInterval = 0) {
+        guard !fetching, abs(lastFetch.timeIntervalSinceNow) >= age else { return }
+        fetching = true
+        lastFetch = Date()
+        Task {
+            let result = await Task.detached { Result { try Store.replace(with: Fetcher.fetch()) } }.value
+            if case .failure(let error) = result { fetchError = error.localizedDescription } else { fetchError = nil }
+            fetching = false
+            refresh()
+        }
     }
 
     func refresh() {
@@ -52,9 +76,10 @@ struct WindowRow: View {
     private var detail: String {
         guard let window else { return "No data yet" }
         if window.isExpired { return "Window has reset. Waiting for new data." }
-        let left = Duration.seconds(window.resetsAt.timeIntervalSinceNow)
+        guard let resetsAt = window.resetsAt else { return "Not started" }
+        let left = Duration.seconds(resetsAt.timeIntervalSinceNow)
             .formatted(.units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2))
-        let at = window.resetsAt.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+        let at = resetsAt.formatted(.dateTime.weekday(.abbreviated).hour().minute())
         return "Resets in \(left) (\(at))"
     }
 
@@ -90,23 +115,25 @@ struct Panel: View {
             if let error = model.error {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
-            if model.connection == .disconnected {
-                Button("Connect to Claude Code") { model.perform(Connection.connect) }
-                    .buttonStyle(.borderedProminent)
-            }
-            if model.connection == .moved {
-                Button("Reconnect") { model.perform(Connection.reconnect) }
-                    .buttonStyle(.borderedProminent)
-            }
             Divider()
             Toggle("Show weekly in menu bar", isOn: $showWeekly)
             Toggle("Launch at login", isOn: Binding(
                 get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
             HStack {
                 Menu("More") {
-                    Button("Clear saved data") { Store.clear(); model.refresh() }
-                    if model.connection == .connected {
-                        Button("Disconnect from Claude Code") { model.perform(Connection.disconnect) }
+                    Button("Refresh now") { model.fetch() }
+                    Divider()
+                    switch model.connection {
+                    case .connected:
+                        Button("Remove status line from Claude Code") { model.perform(Connection.disconnect) }
+                    case .disconnected:
+                        Button("Add status line to Claude Code") { model.perform(Connection.connect) }
+                    case .moved:
+                        Button("Reconnect status line") { model.perform(Connection.reconnect) }
+                    case .otherStatusLine:
+                        Text("Claude Code uses another status line")
+                    case .unreadable:
+                        Text("Claude Code settings can't be read")
                     }
                 }
                 .fixedSize()
@@ -117,25 +144,18 @@ struct Panel: View {
         .toggleStyle(.checkbox)
         .padding(16)
         .frame(width: 280)
-        .onAppear { model.refresh() }
+        .onAppear {
+            model.refresh()
+            model.fetch(ifOlderThan: 60)
+        }
     }
 
     @ViewBuilder private var status: some View {
-        switch model.connection {
-        case .disconnected:
-            Text("Connecting adds a status line to ~/.claude/settings.json, which sends your usage here.")
-        case .moved:
-            Text("Claude Code is connected to a copy of this app in another location. Reconnect to use this one.")
-        case .otherStatusLine:
-            Text("settings.json already has a different status line, so this app can't connect.")
-        case .unreadable:
-            Text("~/.claude/settings.json couldn't be read.")
-        case .connected:
-            if let date = model.usage?.updatedAt {
-                Text("Updated \(date.formatted(.relative(presentation: .named)))")
-            } else {
-                Text("Connected. Usage appears after the next reply in Claude Code.")
-            }
+        if let problem = model.fetchError { Text(problem) }
+        if let date = model.usage?.updatedAt {
+            Text("Updated \(date.formatted(.relative(presentation: .named)))")
+        } else if model.fetchError == nil {
+            Text("Getting your usage…")
         }
     }
 }

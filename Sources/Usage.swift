@@ -3,8 +3,8 @@ import Foundation
 /// One rate-limit window, as reported by Claude Code.
 struct Window: Codable, Equatable {
     var used: Double
-    var resetsAt: Date
-    var isExpired: Bool { resetsAt <= Date() }
+    var resetsAt: Date?  // nil when the window hasn't started
+    var isExpired: Bool { resetsAt.map { $0 <= Date() } ?? false }
 }
 
 struct Usage: Codable, Equatable {
@@ -23,32 +23,45 @@ enum Store {
         return try? JSONDecoder().decode(Usage.self, from: data)
     }
 
-    static func clear() { try? FileManager.default.removeItem(at: file) }
-
     /// Several Claude Code sessions report independently, and an idle one can repeat old numbers.
     /// Usage only grows within a window, so keep the newest window and its highest value.
     static func merge(_ old: Window?, _ new: Window?) -> Window? {
         guard let old else { return new }
         guard let new else { return old }
-        let shift = new.resetsAt.timeIntervalSince(old.resetsAt)
+        guard let newReset = new.resetsAt, let oldReset = old.resetsAt else { return new }
+        let shift = newReset.timeIntervalSince(oldReset)
         if shift > 60 { return new }
         if shift < -60 { return old }
         return new.used >= old.used ? new : old
     }
 
+    /// Saves an answer from Claude Code, replacing what was stored unless that is newer.
+    static func replace(with usage: Usage) throws {
+        try locked {
+            if let old = load(), old.updatedAt > usage.updatedAt { return }
+            try JSONEncoder().encode(usage).write(to: file, options: .atomic)
+        }
+    }
+
+    /// Saves numbers from a status line, which may be out of date.
     static func record(fiveHour: Window?, sevenDay: Window?) throws {
+        try locked {
+            let old = load()
+            let five = merge(old?.fiveHour, fiveHour), seven = merge(old?.sevenDay, sevenDay)
+            // Only count this as an update if at least one incoming value was accepted.
+            let fresh = (fiveHour != nil && five == fiveHour) || (sevenDay != nil && seven == sevenDay)
+            guard fresh else { return }
+            let usage = Usage(fiveHour: five, sevenDay: seven, updatedAt: Date())
+            try JSONEncoder().encode(usage).write(to: file, options: .atomic)
+        }
+    }
+
+    private static func locked(_ body: () throws -> Void) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let lock = open(dir.appendingPathComponent("lock").path, O_CREAT | O_RDWR, 0o600)
         if lock >= 0 { flock(lock, LOCK_EX) }
         defer { if lock >= 0 { close(lock) } }
-
-        let old = load()
-        let five = merge(old?.fiveHour, fiveHour), seven = merge(old?.sevenDay, sevenDay)
-        // Only count this as an update if at least one incoming value was accepted.
-        let fresh = (fiveHour != nil && five == fiveHour) || (sevenDay != nil && seven == sevenDay)
-        guard fresh else { return }
-        let usage = Usage(fiveHour: five, sevenDay: seven, updatedAt: Date())
-        try JSONEncoder().encode(usage).write(to: file, options: .atomic)
+        try body()
     }
 }
 
